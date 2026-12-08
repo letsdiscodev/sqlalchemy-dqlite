@@ -225,6 +225,7 @@ class TestAsyncAdaptedConnectionIsolationLevel:
 def _make_adapter() -> AsyncAdaptedConnection:
     adapter = AsyncAdaptedConnection.__new__(AsyncAdaptedConnection)
     adapter._connection = MagicMock()
+    adapter.dbapi = MagicMock()
     return adapter
 
 

@@ -8,7 +8,9 @@ into ordinary SQLITE_BUSY (5) that the busy_timeout retry absorbs.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from sqlalchemy import Column, DateTime, Integer, String, select
@@ -66,7 +68,7 @@ async def test_concurrent_writers_default_begin_immediate_absorbs_contention(
         )
 
         async with engine.begin() as conn:
-            rows = (await conn.execute(select(_Usage.id).order_by(_Usage.id))).all()
+            rows: Sequence[Any] = (await conn.execute(select(_Usage.id).order_by(_Usage.id))).all()
         assert len(rows) == N_WRITERS
     finally:
         await engine.dispose()

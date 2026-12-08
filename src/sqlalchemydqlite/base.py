@@ -18,7 +18,6 @@ from sqlalchemy.engine import characteristics as sa_characteristics
 from sqlalchemy.engine.interfaces import DBAPIConnection, IsolationLevel
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.sql import schema as sa_schema
-from sqlalchemy.util import await_only
 
 import dqliteclient.exceptions as client_exc
 import dqlitedbapi
@@ -27,6 +26,7 @@ from dqliteclient import CLOSE_TIMEOUT_FLOOR, parse_address
 from dqlitedbapi import SESSION_MODES
 from dqlitedbapi.types import format_utc_offset
 from dqlitewire import BARE_DATABASE_ERROR_CODES, LEADER_ERROR_CODES, sanitize_for_log
+from sqlalchemydqlite._compat import await_
 
 __all__ = ["DqliteCompiler", "DqliteDialect", "DqliteSessionModeCharacteristic"]
 
@@ -329,7 +329,7 @@ class DqliteSessionModeCharacteristic(sa_characteristics.ConnectionCharacteristi
     def set_characteristic(self, dialect: Any, dbapi_conn: Any, value: Any) -> None:
         result = unwrap_dbapi_connection(dbapi_conn).set_session_mode(validate_session_mode(value))
         if inspect.isawaitable(result):
-            await_only(result)
+            await_(result)
 
     def reset_characteristic(self, dialect: Any, dbapi_conn: Any) -> None:
         target = unwrap_dbapi_connection(dbapi_conn)

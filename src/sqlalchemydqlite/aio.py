@@ -16,6 +16,7 @@ from sqlalchemy.exc import ArgumentError
 import dqliteclient.exceptions as client_exc
 import dqlitedbapi.exceptions as dbapi_exc
 from dqlitedbapi import aio as dbapi_aio
+from sqlalchemydqlite._compat import await_
 from sqlalchemydqlite.base import AUTOCOMMIT_REJECTED, DqliteDialect
 
 __all__ = ["AsyncAdaptedConnection", "AsyncAdaptedCursor", "DqliteDialect_aio"]
@@ -73,7 +74,7 @@ class AsyncAdaptedConnection(AsyncAdapt_terminate, AsyncAdapt_dbapi_connection):
 
     def close(self) -> None:
         try:
-            self.await_(self._connection.close())
+            await_(self._connection.close())
         except Exception as error:
             self._handle_exception(error)
 
@@ -113,7 +114,7 @@ class DqliteDialect_aio(DqliteDialect):
     def connect(self, *cargs: Any, **cparams: Any) -> Any:
         raw = super().connect(*cargs, **cparams)
         try:
-            AsyncAdaptedConnection.await_(raw.connect())
+            await_(raw.connect())
         except BaseException:
             raw.force_close_transport()
             raise

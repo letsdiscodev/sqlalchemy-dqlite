@@ -35,7 +35,11 @@ dependencies = [
     # in user code.
     "dqlite-client>=0.8.0,<0.9.0",
     "dqlite-wire>=0.8.0,<0.9.0",
-    "sqlalchemy>=2.0,<3.0",
+    # The ``asyncio`` extra pulls in greenlet, which the ``dqlite+aio`` dialect
+    # needs; SQLAlchemy 2.1 stopped installing it by default and 2.0 never did
+    # on some platforms (macOS arm64). 2.0.44 is the first release with the
+    # asyncio adapter classes the dialect builds on.
+    "sqlalchemy[asyncio]>=2.0.44,<3.0",
 ]
 
 [tool.uv.sources]

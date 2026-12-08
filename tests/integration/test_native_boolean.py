@@ -4,7 +4,18 @@
 from collections.abc import Generator
 
 import pytest
-from sqlalchemy import Boolean, Column, Integer, create_engine, inspect, text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    Integer,
+    cast,
+    create_engine,
+    inspect,
+    literal,
+    select,
+    text,
+)
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, declarative_base
 
@@ -77,6 +88,24 @@ class TestNativeBoolean:
             cols["flag"]["type"], types.Boolean
         )
         assert cols["flag"]["nullable"] is False
+
+    @pytest.mark.parametrize(
+        ("stored", "expected"), [(True, True), (False, False), (15, True), (0, False)]
+    )
+    def test_boolean_expression_returns_bool(
+        self, engine: Engine, stored: object, expected: bool
+    ) -> None:
+        """A Boolean-typed expression has no BOOLEAN column behind it, so the server
+        sends the raw number; the dialect must still hand back a ``bool``."""
+        with engine.connect() as conn:
+            from_json = conn.scalar(select(literal({"k": stored}, JSON)["k"].as_boolean()))
+            from_cast = conn.scalar(select(cast(literal(int(stored)), Boolean)))  # type: ignore[arg-type,call-overload,unused-ignore]
+        assert from_json is expected
+        assert from_cast is expected
+
+    def test_null_boolean_expression_stays_none(self, engine: Engine) -> None:
+        with engine.connect() as conn:
+            assert conn.scalar(select(cast(None, Boolean))) is None
 
 
 @pytest.mark.integration

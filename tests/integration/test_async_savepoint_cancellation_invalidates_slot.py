@@ -63,18 +63,17 @@ class TestAsyncSavepointCancellationInvalidatesSlot:
 
             with pytest.raises((asyncio.CancelledError, asyncio.TimeoutError)):
                 async with asyncio.timeout(0.1):
-                    async with engine.connect() as conn:
-                        async with conn.begin():
-                            await conn.execute(text("INSERT INTO sp_cancel VALUES (1)"))
-                            sp = await conn.begin_nested()
-                            # SAVEPOINT round-trip ran above; if prefix is
-                            # "SAVEPOINT" the timeout already fired in its sleep.
-                            if trigger_release:
-                                await conn.execute(text("INSERT INTO sp_cancel VALUES (2)"))
-                                await sp.commit()
-                            elif trigger_rollback:
-                                await conn.execute(text("INSERT INTO sp_cancel VALUES (2)"))
-                                await sp.rollback()
+                    async with engine.connect() as conn, conn.begin():
+                        await conn.execute(text("INSERT INTO sp_cancel VALUES (1)"))
+                        sp = await conn.begin_nested()
+                        # SAVEPOINT round-trip ran above; if prefix is
+                        # "SAVEPOINT" the timeout already fired in its sleep.
+                        if trigger_release:
+                            await conn.execute(text("INSERT INTO sp_cancel VALUES (2)"))
+                            await sp.commit()
+                        elif trigger_rollback:
+                            await conn.execute(text("INSERT INTO sp_cancel VALUES (2)"))
+                            await sp.rollback()
 
             monkeypatch.setattr(AsyncCursor, "execute", original_execute)
 

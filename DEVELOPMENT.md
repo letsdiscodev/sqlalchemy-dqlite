@@ -38,6 +38,21 @@ uv sync --extra dev
 .venv/bin/pytest tests/
 ```
 
+### SQLAlchemy versions
+
+The dialect supports SQLAlchemy 2.0 (from 2.0.44) and 2.1. There is one test
+suite: `uv.lock` pins the newest supported series, which is what `uv run` and
+the cross-package runner use, and CI runs the same suite against the minimum
+version and once per series. To run it against the older series locally:
+
+```bash
+uv run --with 'sqlalchemy[asyncio]==2.0.*' pytest tests/
+uv run --with 'sqlalchemy[asyncio]==2.0.*' pytest tests/compliance/
+```
+
+Names that differ between the series are imported through
+`src/sqlalchemydqlite/_compat.py`.
+
 The default pytest run **skips** `tests/compliance/` (the SQLAlchemy
 dialect compliance suite). See "SQLAlchemy compliance suite" below
 for the why and how to run it.

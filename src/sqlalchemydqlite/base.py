@@ -18,7 +18,6 @@ from sqlalchemy.engine import characteristics as sa_characteristics
 from sqlalchemy.engine.interfaces import DBAPIConnection, IsolationLevel
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.sql import schema as sa_schema
-from sqlalchemy.util import await_only
 
 import dqliteclient.exceptions as client_exc
 import dqlitedbapi
@@ -27,6 +26,7 @@ from dqliteclient import CLOSE_TIMEOUT_FLOOR, parse_address
 from dqlitedbapi import SESSION_MODES
 from dqlitedbapi.types import format_utc_offset
 from dqlitewire import BARE_DATABASE_ERROR_CODES, LEADER_ERROR_CODES, sanitize_for_log
+from sqlalchemydqlite._compat import await_
 
 __all__ = ["DqliteCompiler", "DqliteDialect", "DqliteSessionModeCharacteristic"]
 
@@ -279,6 +279,14 @@ class _DqliteTime(sqltypes.Time):
         return process
 
 
+class _DqliteBoolean(sqltypes.Boolean):
+    """Only columns declared BOOLEAN arrive as ``bool``; a Boolean-typed expression
+    (a CAST, ``JSON.as_boolean()``) arrives as the underlying number or text."""
+
+    def result_processor(self, dialect: Any, coltype: Any) -> Callable[[Any], Any]:
+        return lambda value: None if value is None else bool(value)
+
+
 # -- compiler and characteristics ----------------------------------------------------
 
 
@@ -329,7 +337,7 @@ class DqliteSessionModeCharacteristic(sa_characteristics.ConnectionCharacteristi
     def set_characteristic(self, dialect: Any, dbapi_conn: Any, value: Any) -> None:
         result = unwrap_dbapi_connection(dbapi_conn).set_session_mode(validate_session_mode(value))
         if inspect.isawaitable(result):
-            await_only(result)
+            await_(result)
 
     def reset_characteristic(self, dialect: Any, dbapi_conn: Any) -> None:
         target = unwrap_dbapi_connection(dbapi_conn)
@@ -365,6 +373,7 @@ class DqliteDialect(SQLiteDialect_pysqlite):
         sqltypes.TIMESTAMP: _DqliteDateTime,
         sqltypes.Date: _DqliteDate,
         sqltypes.Time: _DqliteTime,
+        sqltypes.Boolean: _DqliteBoolean,
     }
     connection_characteristics = util.immutabledict(
         {
@@ -389,6 +398,10 @@ class DqliteDialect(SQLiteDialect_pysqlite):
     @classmethod
     def import_dbapi(cls) -> Any:
         return dqlitedbapi
+
+    def retrieve_dbapi_version(self, dbapi: Any) -> Any:
+        """SQLAlchemy 2.1 hook; the inherited one reports the Python version."""
+        return util.parse_version_string(dbapi.__version__)  # type: ignore[attr-defined,unused-ignore]
 
     @classmethod
     def get_pool_class(cls, url: URL) -> type[pool.Pool]:

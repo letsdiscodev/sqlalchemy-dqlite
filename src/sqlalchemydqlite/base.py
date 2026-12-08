@@ -279,6 +279,14 @@ class _DqliteTime(sqltypes.Time):
         return process
 
 
+class _DqliteBoolean(sqltypes.Boolean):
+    """Only columns declared BOOLEAN arrive as ``bool``; a Boolean-typed expression
+    (a CAST, ``JSON.as_boolean()``) arrives as the underlying number or text."""
+
+    def result_processor(self, dialect: Any, coltype: Any) -> Callable[[Any], Any]:
+        return lambda value: None if value is None else bool(value)
+
+
 # -- compiler and characteristics ----------------------------------------------------
 
 
@@ -365,6 +373,7 @@ class DqliteDialect(SQLiteDialect_pysqlite):
         sqltypes.TIMESTAMP: _DqliteDateTime,
         sqltypes.Date: _DqliteDate,
         sqltypes.Time: _DqliteTime,
+        sqltypes.Boolean: _DqliteBoolean,
     }
     connection_characteristics = util.immutabledict(
         {

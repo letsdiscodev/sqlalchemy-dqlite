@@ -40,10 +40,10 @@ uv sync --extra dev
 
 ### SQLAlchemy versions
 
-The dialect supports SQLAlchemy 2.0 and 2.1. There is one test suite: `uv.lock`
-pins the newest supported series, which is what `uv run` and the cross-package
-runner use, and CI runs the same suite once per series. To run it against the
-older series locally:
+The dialect supports SQLAlchemy 2.0 (from 2.0.44) and 2.1. There is one test
+suite: `uv.lock` pins the newest supported series, which is what `uv run` and
+the cross-package runner use, and CI runs the same suite against the minimum
+version and once per series. To run it against the older series locally:
 
 ```bash
 uv run --with 'sqlalchemy[asyncio]==2.0.*' pytest tests/

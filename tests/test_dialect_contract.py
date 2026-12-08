@@ -223,6 +223,15 @@ def test_ddl_kwargs_must_use_sqlite_prefix() -> None:
     assert t.dialect_options["sqlite"]["with_rowid"] is False
 
 
+@pytest.mark.parametrize("url", ["dqlite://localhost:9001/db", "dqlite+aio://localhost:9001/db"])
+def test_dbapi_version_is_the_drivers_version(url: str) -> None:
+    engine_dialect = create_engine(url).dialect
+    if not hasattr(engine_dialect, "dbapi_version"):
+        pytest.skip("Dialect.dbapi_version arrived in SQLAlchemy 2.1")
+    expected = tuple(int(part) for part in dqlitedbapi.__version__.split(".")[:3])
+    assert tuple(engine_dialect.dbapi_version)[:3] == expected
+
+
 def test_sync_dialect_inherits_from_sqlite_dialect_pysqlite() -> None:
     assert issubclass(DqliteDialect, SQLiteDialect_pysqlite), (
         f"DqliteDialect must inherit from SQLiteDialect_pysqlite to receive "

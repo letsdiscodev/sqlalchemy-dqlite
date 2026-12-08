@@ -399,6 +399,10 @@ class DqliteDialect(SQLiteDialect_pysqlite):
     def import_dbapi(cls) -> Any:
         return dqlitedbapi
 
+    def retrieve_dbapi_version(self, dbapi: Any) -> Any:
+        """SQLAlchemy 2.1 hook; the inherited one reports the Python version."""
+        return util.parse_version_string(dbapi.__version__)  # type: ignore[attr-defined,unused-ignore]
+
     @classmethod
     def get_pool_class(cls, url: URL) -> type[pool.Pool]:
         return pool.QueuePool

@@ -102,6 +102,8 @@ class DqliteDialect_aio(DqliteDialect):
     is_async = True
     supports_statement_cache = True
     _creator_kwarg = "async_creator_fn"
+    _connect_defaults = {}
+    _sync_only_params = frozenset({"check_same_thread"})
 
     @classmethod
     def import_dbapi(cls) -> Any:

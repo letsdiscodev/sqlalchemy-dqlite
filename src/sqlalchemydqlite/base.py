@@ -6,7 +6,7 @@ import inspect
 import logging
 import math
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, ClassVar, Final
 
 from sqlalchemy import event, pool, util
@@ -432,6 +432,7 @@ class DqliteDialect(SQLiteDialect_pysqlite):
                 raise ArgumentError(
                     f"Unknown dqlite URL query parameter {key!r}. Allowed: {sorted(CONNECT_PARAMS)}"
                 )
+            self._reject_sync_only((key,))
             if "#" in text:
                 raise ArgumentError(
                     f"Invalid URL: dqlite does not accept fragments ({key}={text!r})"
@@ -444,6 +445,8 @@ class DqliteDialect(SQLiteDialect_pysqlite):
             if not validator(value):
                 raise ArgumentError(f"URL query {key}={text!r} is out of range")
             kwargs[key] = value
+        for key, default in self._connect_defaults.items():
+            kwargs.setdefault(key, default)
         if kwargs.get("max_total_rows", 0) is None:
             logger.warning(
                 "dqlite: max_total_rows cap disabled via URL; the client will accept "
@@ -452,6 +455,17 @@ class DqliteDialect(SQLiteDialect_pysqlite):
         return [], kwargs
 
     _creator_kwarg = "creator_fn"
+    # The pool hands a connection to whichever thread checks it out.
+    _connect_defaults: ClassVar[Mapping[str, Any]] = {"check_same_thread": False}
+    _sync_only_params: ClassVar[frozenset[str]] = frozenset()
+
+    def _reject_sync_only(self, keys: Iterable[str]) -> None:
+        rejected = sorted(self._sync_only_params.intersection(keys))
+        if rejected:
+            raise ArgumentError(
+                f"{', '.join(rejected)} only applies to the sync dialect (dqlite://), "
+                f"not to {self.name}+{self.driver}://"
+            )
 
     def _pop_creator(self, cparams: dict[str, Any]) -> Callable[..., Any] | None:
         creator = cparams.pop(self._creator_kwarg, None)
@@ -467,6 +481,7 @@ class DqliteDialect(SQLiteDialect_pysqlite):
 
     def connect(self, *cargs: Any, **cparams: Any) -> Any:
         creator = self._pop_creator(cparams)
+        self._reject_sync_only(cparams)
         validate_connect_args(cparams)
         if creator is not None:
             return creator(*cargs, **cparams)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -520,6 +521,86 @@ def test_connect_args_busy_timeout_bool_rejected() -> None:
     engine.dispose()
 
 
+def test_pooled_connection_can_be_used_from_another_thread() -> None:
+    """The pool hands a connection to whichever thread checks it out next."""
+    engine = create_engine("dqlite://localhost:9001/default")
+    _args, kwargs = engine.dialect.create_connect_args(engine.url)
+    conn = engine.dialect.connect(**kwargs)
+    errors: list[BaseException] = []
+
+    def use() -> None:
+        try:
+            conn.cursor().close()
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    thread = threading.Thread(target=use)
+    thread.start()
+    thread.join()
+    conn.close()
+    engine.dispose()
+    assert errors == []
+
+
+def test_async_dialect_leaves_check_same_thread_unset() -> None:
+    engine = create_async_engine("dqlite+aio://localhost:9001/default")
+    _args, kwargs = engine.dialect.create_connect_args(engine.url)
+    assert "check_same_thread" not in kwargs
+
+
+def test_sync_dialect_defaults_check_same_thread_to_false() -> None:
+    url = URL.create("dqlite", host="localhost", port=9001, database="default")
+    _args, kwargs = DqliteDialect().create_connect_args(url)
+    assert kwargs["check_same_thread"] is False
+
+
+@pytest.mark.parametrize(
+    ("url", "connect_args"),
+    [
+        ("dqlite://localhost:9001/default?check_same_thread=true", {}),
+        ("dqlite://localhost:9001/default", {"check_same_thread": True}),
+    ],
+    ids=["url", "connect_args"],
+)
+def test_explicit_check_same_thread_true_keeps_the_guard(
+    url: str, connect_args: dict[str, Any]
+) -> None:
+    engine = create_engine(url, connect_args=connect_args)
+    conn = engine.raw_connection()
+    errors: list[BaseException] = []
+
+    def use() -> None:
+        try:
+            conn.cursor()
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    thread = threading.Thread(target=use)
+    thread.start()
+    thread.join()
+    conn.close()
+    engine.dispose()
+    assert [type(exc).__name__ for exc in errors] == ["ProgrammingError"]
+
+
+def test_async_url_rejects_check_same_thread() -> None:
+    with pytest.raises(ArgumentError, match="check_same_thread only applies to the sync"):
+        create_async_engine("dqlite+aio://localhost:9001/default?check_same_thread=false")
+
+
+def test_async_connect_args_reject_check_same_thread() -> None:
+    engine = create_async_engine(
+        "dqlite+aio://localhost:9001/default", connect_args={"check_same_thread": False}
+    )
+
+    async def connect() -> None:
+        async with engine.connect():
+            pass
+
+    with pytest.raises(ArgumentError, match="check_same_thread only applies to the sync"):
+        asyncio.run(connect())
+
+
 def test_url_query_check_same_thread_false_forwards_to_kwargs() -> None:
     """``?check_same_thread=false`` parses to the kwarg."""
     url = URL.create(
@@ -603,7 +684,7 @@ def test_connect_args_check_same_thread_false_accepted() -> None:
 
 
 def test_connect_args_check_same_thread_true_accepted() -> None:
-    """Explicit ``True`` also works (no-op vs default)."""
+    """Explicit ``True`` is accepted."""
     engine = create_engine(
         "dqlite://localhost:9001/default",
         connect_args={"check_same_thread": True},

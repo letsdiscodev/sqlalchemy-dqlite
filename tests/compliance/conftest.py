@@ -29,6 +29,7 @@ _SCHEMA_USING_PARAMETRIZE_SKIPS: tuple[str, ...] = (
     "test_check_constraint_inline[True-MyInline]",
     "test_check_constraint_inline[True-None]",
     "test_check_constraint_mixed[True]",
+    "test_check_constraint_parenthesized_expressions[True-",
 )
 
 

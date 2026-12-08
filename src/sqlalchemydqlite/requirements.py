@@ -182,6 +182,11 @@ class Requirements(SuiteRequirements):
         return exclusions.open()
 
     @property
+    def reflect_table_options(self) -> compound:
+        """WITHOUT ROWID / STRICT reflect through the inherited SQLite dialect."""
+        return exclusions.open()
+
+    @property
     def reflects_pk_names(self) -> compound:
         """SQLite reflects explicitly-named PK constraints; base default is closed()."""
         return exclusions.open()

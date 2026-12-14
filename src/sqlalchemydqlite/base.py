@@ -7,7 +7,7 @@ import logging
 import math
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import Any, ClassVar, Final
+from typing import Any, ClassVar, Final, Protocol
 
 from sqlalchemy import event, pool, util
 from sqlalchemy import types as sqltypes
@@ -17,6 +17,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.engine import characteristics as sa_characteristics
 from sqlalchemy.engine.interfaces import DBAPIConnection, IsolationLevel
 from sqlalchemy.exc import ArgumentError
+from sqlalchemy.pool import PoolProxiedConnection
 from sqlalchemy.sql import schema as sa_schema
 
 import dqliteclient.exceptions as client_exc
@@ -26,9 +27,13 @@ from dqliteclient import CLOSE_TIMEOUT_FLOOR, parse_address
 from dqlitedbapi import SESSION_MODES
 from dqlitedbapi.types import format_utc_offset
 from dqlitewire import BARE_DATABASE_ERROR_CODES, LEADER_ERROR_CODES, sanitize_for_log
-from sqlalchemydqlite._compat import await_
 
-__all__ = ["DqliteCompiler", "DqliteDialect", "DqliteSessionModeCharacteristic"]
+__all__ = [
+    "DqliteCompiler",
+    "DqliteDialect",
+    "DqliteSessionModeCharacteristic",
+    "DriverConnection",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -313,11 +318,21 @@ class DqliteCompiler(SQLiteCompiler):
         return super().visit_function(func, add_to_result_map, **kwargs)
 
 
-def unwrap_dbapi_connection(dbapi_connection: Any) -> Any:
-    """The dqlite-dbapi connection behind ``dbapi_connection`` (async connections are
-    wrapped by the SQLAlchemy adapter; sync ones are used directly)."""
-    inner = getattr(dbapi_connection, "_connection", None)
-    return dbapi_connection if inner is None else inner
+class DriverConnection(Protocol):
+    """What the dialect calls on the connection it hands to SQLAlchemy, beyond PEP 249:
+    the sync dbapi connection, or the adapter around the async one."""
+
+    @property
+    def closed(self) -> bool: ...
+    @property
+    def invalidated(self) -> bool: ...
+    @property
+    def session_mode(self) -> str: ...
+    @property
+    def default_session_mode(self) -> str: ...
+    def set_session_mode(self, mode: str) -> None: ...
+    def close(self) -> None: ...
+    def force_close_transport(self) -> None: ...
 
 
 def validate_session_mode(mode: object) -> str:
@@ -334,16 +349,16 @@ class DqliteSessionModeCharacteristic(sa_characteristics.ConnectionCharacteristi
     transactional: ClassVar[bool] = True
 
     def get_characteristic(self, dialect: Any, dbapi_conn: Any) -> str:
-        return str(unwrap_dbapi_connection(dbapi_conn).session_mode)
+        connection: DriverConnection = dbapi_conn
+        return connection.session_mode
 
     def set_characteristic(self, dialect: Any, dbapi_conn: Any, value: Any) -> None:
-        result = unwrap_dbapi_connection(dbapi_conn).set_session_mode(validate_session_mode(value))
-        if inspect.isawaitable(result):
-            await_(result)
+        connection: DriverConnection = dbapi_conn
+        connection.set_session_mode(validate_session_mode(value))
 
     def reset_characteristic(self, dialect: Any, dbapi_conn: Any) -> None:
-        target = unwrap_dbapi_connection(dbapi_conn)
-        self.set_characteristic(dialect, dbapi_conn, target.default_session_mode)
+        connection: DriverConnection = dbapi_conn
+        connection.set_session_mode(connection.default_session_mode)
 
 
 # -- dialect -----------------------------------------------------------------------------
@@ -549,9 +564,11 @@ class DqliteDialect(SQLiteDialect_pysqlite):
     def is_disconnect(self, e: Any, connection: Any, cursor: Any) -> bool:
         """Type-driven: the dbapi wraps every client failure with the original as its
         cause, so the chain, not the message, says whether the wire session is gone."""
+        if isinstance(connection, PoolProxiedConnection):  # None once it was invalidated
+            connection = connection.dbapi_connection
         if connection is not None:
-            inner = unwrap_dbapi_connection(connection)
-            if getattr(inner, "invalidated", False) or getattr(inner, "closed", False):
+            driver_connection: DriverConnection = connection
+            if driver_connection.invalidated or driver_connection.closed:
                 return True
         for cause in _walk_causes(e):
             if isinstance(cause, client_exc.ClusterPolicyError):
@@ -581,14 +598,14 @@ class DqliteDialect(SQLiteDialect_pysqlite):
                 return True
         return False
 
-    def do_close(self, dbapi_connection: Any) -> None:
+    def do_close(self, dbapi_connection: DriverConnection) -> None:  # type: ignore[override]
         try:
             dbapi_connection.close()
         except (dbapi_exc.Error, client_exc.DqliteError, OSError, RuntimeError):
             logger.debug("do_close: graceful close failed; dropping the transport", exc_info=True)
             dbapi_connection.force_close_transport()
 
-    def do_terminate(self, dbapi_connection: Any) -> None:
+    def do_terminate(self, dbapi_connection: DriverConnection) -> None:  # type: ignore[override]
         dbapi_connection.force_close_transport()
 
 

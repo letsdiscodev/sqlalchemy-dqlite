@@ -4,27 +4,40 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlalchemy import Column, Index, Integer, MetaData, String, Table, create_engine, func, select
+from sqlalchemy import (
+    Column,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    create_engine,
+    func,
+    pool,
+    select,
+)
 from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.schema import CreateTable
+from sqlalchemy.util import greenlet_spawn
 
 import dqliteclient.exceptions as client_exc
 import dqlitedbapi
 import dqlitedbapi.exceptions as dbapi_exc
 from dqliteclient import parse_address
+from dqlitedbapi import aio as dbapi_aio
 from dqlitedbapi.exceptions import InterfaceError, NotSupportedError
 from dqlitedbapi.exceptions import InterfaceError as DbapiInterfaceError
 from dqlitewire import LEADER_ERROR_CODES, SQLITE_CORRUPT
 from sqlalchemydqlite import DqliteDialect, DqliteDialect_aio, dialect, dialect_aio
-from sqlalchemydqlite.base import DqliteCompiler
+from sqlalchemydqlite.aio import AsyncAdaptedConnection
+from sqlalchemydqlite.base import DqliteCompiler, DqliteSessionModeCharacteristic, DriverConnection
 
 
 def test_identity_and_exports() -> None:
@@ -220,16 +233,97 @@ def test_is_disconnect_classification(exc: BaseException, expected: bool) -> Non
 
 
 def test_is_disconnect_trusts_the_connection_state() -> None:
-    conn = SimpleNamespace(invalidated=True, closed=False)
-    assert DqliteDialect().is_disconnect(ValueError("anything"), conn, None) is True
-    live = SimpleNamespace(invalidated=False, closed=False)
-    assert DqliteDialect().is_disconnect(ValueError("anything"), live, None) is False
-    wrapped = SimpleNamespace(_connection=SimpleNamespace(invalidated=False, closed=True))
-    assert DqliteDialect().is_disconnect(ValueError("anything"), wrapped, None) is True
+    dialect = DqliteDialect()
+    live = dqlitedbapi.connect("localhost:19001")
+    assert dialect.is_disconnect(ValueError("anything"), live, None) is False
+    live.close()
+    assert dialect.is_disconnect(ValueError("anything"), live, None) is True
+
+    inner = dbapi_aio.AsyncConnection("localhost:19001")
+    adapter = AsyncAdaptedConnection(dbapi_aio, inner)  # type: ignore[arg-type]
+    assert dialect.is_disconnect(ValueError("anything"), adapter, None) is False
+    inner.force_close_transport()
+    assert dialect.is_disconnect(ValueError("anything"), adapter, None) is True
+
+
+def test_is_disconnect_reads_the_state_through_a_pooled_connection() -> None:
+    made: list[dqlitedbapi.Connection] = []
+
+    def creator() -> dqlitedbapi.Connection:
+        made.append(dqlitedbapi.connect("localhost:19001", check_same_thread=False))
+        return made[-1]
+
+    queue_pool = pool.QueuePool(creator, reset_on_return=None)  # type: ignore[arg-type]
+    proxied = queue_pool.connect()
+    dialect = DqliteDialect()
+    assert dialect.is_disconnect(ValueError("anything"), proxied, None) is False
+    made[0].force_close_transport()
+    assert dialect.is_disconnect(ValueError("anything"), proxied, None) is True
+    proxied.invalidate()
+    assert dialect.is_disconnect(ValueError("anything"), proxied, None) is False
+
+
+def _both_connection_types_are_driver_connections(
+    sync: dqlitedbapi.Connection, adapter: AsyncAdaptedConnection
+) -> tuple[DriverConnection, DriverConnection]:
+    return sync, adapter  # checked by mypy
+
+
+@pytest.mark.parametrize("cls", [dqlitedbapi.Connection, AsyncAdaptedConnection])
+def test_connection_types_have_what_the_dialect_calls(cls: type) -> None:
+    for name in (
+        "closed",
+        "invalidated",
+        "session_mode",
+        "default_session_mode",
+        "set_session_mode",
+        "close",
+        "force_close_transport",
+        "cursor",
+        "commit",
+        "rollback",
+    ):
+        assert hasattr(cls, name), name
+
+
+async def test_session_mode_characteristic_on_the_async_adapter() -> None:
+    inner = dbapi_aio.AsyncConnection("localhost:19001")
+    adapter = AsyncAdaptedConnection(dbapi_aio, inner)  # type: ignore[arg-type]
+    characteristic = DqliteSessionModeCharacteristic()
+
+    def use() -> None:
+        characteristic.set_characteristic(None, adapter, "EXCLUSIVE")
+        assert characteristic.get_characteristic(None, adapter) == "exclusive"
+        assert inner.session_mode != inner.default_session_mode
+        characteristic.reset_characteristic(None, adapter)
+        assert inner.session_mode == inner.default_session_mode
+
+    await greenlet_spawn(use)
+    inner.force_close_transport()
+
+
+@pytest.mark.parametrize(
+    "failure", [RuntimeError("Event loop is closed"), dbapi_exc.OperationalError("gone")]
+)
+async def test_async_do_close_falls_back_to_dropping_the_transport(failure: Exception) -> None:
+    raw = MagicMock(spec=dbapi_aio.AsyncConnection)
+    raw.close = AsyncMock(side_effect=failure)
+    adapter = AsyncAdaptedConnection(dbapi_aio, raw)
+    await greenlet_spawn(DqliteDialect_aio().do_close, adapter)
+    raw.force_close_transport.assert_called_once_with()
+
+
+def test_async_do_close_outside_a_greenlet_drops_the_transport() -> None:
+    raw = MagicMock(spec=dbapi_aio.AsyncConnection)
+    raw.close = AsyncMock()
+    adapter = AsyncAdaptedConnection(dbapi_aio, raw)
+    DqliteDialect_aio().do_close(adapter)
+    raw.force_close_transport.assert_called_once_with()
+    raw.close.assert_not_called()
 
 
 def test_do_close_falls_back_to_force_close() -> None:
-    conn = MagicMock()
+    conn = MagicMock(spec=dqlitedbapi.Connection)
     conn.close.side_effect = dbapi_exc.OperationalError("lost")
     DqliteDialect().do_close(conn)
     conn.force_close_transport.assert_called_once_with()

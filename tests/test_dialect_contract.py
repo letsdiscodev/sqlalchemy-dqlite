@@ -148,6 +148,17 @@ def _chain(outer: BaseException, inner: BaseException) -> BaseException:
     return outer
 
 
+def _raised_while_handling(error: BaseException, handled: BaseException) -> BaseException:
+    error.__context__ = handled
+    return error
+
+
+def _raised_from_none_while_handling(error: BaseException, handled: BaseException) -> BaseException:
+    error.__context__ = handled
+    error.__suppress_context__ = True
+    return error
+
+
 @pytest.mark.parametrize(
     ("exc", "expected"),
     [
@@ -180,6 +191,28 @@ def _chain(outer: BaseException, inner: BaseException) -> BaseException:
         (dbapi_exc.DatabaseError("corrupt", code=SQLITE_CORRUPT), True),
         (dbapi_exc.IntegrityError("dup", code=SQLITE_CORRUPT), False),
         (BaseExceptionGroup("g", [ValueError("x"), client_exc.DqliteConnectionError("y")]), True),
+        (
+            _raised_from_none_while_handling(
+                dbapi_exc.IntegrityError("dup", code=19), client_exc.DqliteConnectionError("x")
+            ),
+            False,
+        ),
+        (
+            _raised_while_handling(
+                dbapi_exc.IntegrityError("dup", code=19), client_exc.DqliteConnectionError("x")
+            ),
+            False,
+        ),
+        # The async shape: the stray context sits on the client error, one level down.
+        (
+            _chain(
+                dbapi_exc.IntegrityError("dup", code=19),
+                _raised_while_handling(
+                    client_exc.OperationalError("dup", 19), client_exc.DqliteConnectionError("x")
+                ),
+            ),
+            False,
+        ),
     ],
 )
 def test_is_disconnect_classification(exc: BaseException, expected: bool) -> None:

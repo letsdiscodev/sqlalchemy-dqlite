@@ -20,6 +20,7 @@ from sqlalchemy import (
     pool,
     select,
 )
+from sqlalchemy.dialects.sqlite.base import SQLiteDialect
 from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
@@ -133,7 +134,7 @@ def test_isolation_is_serializable_only() -> None:
     with pytest.raises(ArgumentError, match="native_datetime"):
         DqliteDialect(native_datetime=True)
     assert d.detect_autocommit_setting(conn) is False
-    assert d.on_connect() is None  # type: ignore[func-returns-value]
+    assert d.on_connect() is None
 
 
 def test_do_begin_sends_bare_begin_and_closes_cursor() -> None:
@@ -360,18 +361,20 @@ def test_dbapi_version_is_the_drivers_version(url: str) -> None:
     assert tuple(engine_dialect.dbapi_version)[:3] == expected
 
 
-def test_sync_dialect_inherits_from_sqlite_dialect_pysqlite() -> None:
-    assert issubclass(DqliteDialect, SQLiteDialect_pysqlite), (
-        f"DqliteDialect must inherit from SQLiteDialect_pysqlite to receive "
-        f"the canonical SA SQLite-dialect defaults; current MRO: "
-        f"{[c.__name__ for c in DqliteDialect.__mro__]}"
-    )
-
-
-def test_async_dialect_inherits_from_sync_dqlite_dialect() -> None:
-
-    assert issubclass(DqliteDialect_aio, SQLiteDialect_pysqlite)
+def test_dialects_build_on_the_sqlite_dialect_not_on_pysqlite() -> None:
+    assert issubclass(DqliteDialect, SQLiteDialect)
     assert issubclass(DqliteDialect_aio, DqliteDialect)
+    assert not issubclass(DqliteDialect, SQLiteDialect_pysqlite)
+
+
+@pytest.mark.parametrize("cls", [DqliteDialect, DqliteDialect_aio])
+def test_what_pysqlite_used_to_provide(cls: type[DqliteDialect]) -> None:
+    engine_dialect = cls(dbapi=cls.import_dbapi())
+    assert engine_dialect.default_paramstyle == "qmark"
+    assert engine_dialect.returns_native_bytes is True
+    assert engine_dialect.on_connect() is None
+    version = engine_dialect._get_server_version_info(None)
+    assert version == dqlitedbapi.sqlite_version_info and version >= (3, 35)
 
 
 class TestDialectInitEagerAutocommitRejection:

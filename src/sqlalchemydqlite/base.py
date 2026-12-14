@@ -1,4 +1,4 @@
-"""SQLAlchemy dialect for dqlite, built on the pysqlite dialect and dqlite-dbapi."""
+"""SQLAlchemy dialect for dqlite, built on the SQLite dialect and dqlite-dbapi."""
 
 import contextlib
 import datetime
@@ -11,8 +11,7 @@ from typing import Any, ClassVar, Final, Protocol
 
 from sqlalchemy import event, pool, util
 from sqlalchemy import types as sqltypes
-from sqlalchemy.dialects.sqlite.base import SQLiteCompiler
-from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
+from sqlalchemy.dialects.sqlite.base import SQLiteCompiler, SQLiteDialect
 from sqlalchemy.engine import URL
 from sqlalchemy.engine import characteristics as sa_characteristics
 from sqlalchemy.engine.interfaces import DBAPIConnection, IsolationLevel
@@ -298,7 +297,8 @@ class _DqliteBoolean(sqltypes.Boolean):
 
 
 class DqliteCompiler(SQLiteCompiler):
-    """Refuses at compile time what pysqlite backs with Python-side UDFs."""
+    """Refuses at compile time what SQLAlchemy's pysqlite dialect backs with Python-side
+    UDFs."""
 
     def visit_regexp_match_op_binary(self, binary: Any, operator: Any, **kw: Any) -> str:
         raise dbapi_exc.NotSupportedError(
@@ -364,7 +364,7 @@ class DqliteSessionModeCharacteristic(sa_characteristics.ConnectionCharacteristi
 # -- dialect -----------------------------------------------------------------------------
 
 
-class DqliteDialect(SQLiteDialect_pysqlite):
+class DqliteDialect(SQLiteDialect):
     """``dqlite://host:port/database``. Only ``SERIALIZABLE`` isolation; DDL kwargs use
     the ``sqlite_*`` prefix. See docs/ for the URL parameters and transaction model."""
 
@@ -374,6 +374,7 @@ class DqliteDialect(SQLiteDialect_pysqlite):
     is_async = False
     has_terminate = True
 
+    returns_native_bytes = True
     supports_server_side_cursors = False
     supports_native_boolean = True
     non_native_boolean_check_constraint = False
@@ -385,7 +386,7 @@ class DqliteDialect(SQLiteDialect_pysqlite):
 
     statement_compiler = DqliteCompiler
     colspecs = {
-        **SQLiteDialect_pysqlite.colspecs,
+        **SQLiteDialect.colspecs,
         sqltypes.DateTime: _DqliteDateTime,
         sqltypes.TIMESTAMP: _DqliteDateTime,
         sqltypes.Date: _DqliteDate,
@@ -394,7 +395,7 @@ class DqliteDialect(SQLiteDialect_pysqlite):
     }
     connection_characteristics = util.immutabledict(
         {
-            **SQLiteDialect_pysqlite.connection_characteristics,
+            **SQLiteDialect.connection_characteristics,
             "dqlite_session_mode": DqliteSessionModeCharacteristic(),
         }
     )
@@ -416,8 +417,12 @@ class DqliteDialect(SQLiteDialect_pysqlite):
     def import_dbapi(cls) -> Any:
         return dqlitedbapi
 
+    def _get_server_version_info(self, connection: Any) -> tuple[int, ...]:
+        version: tuple[int, ...] = self.loaded_dbapi.sqlite_version_info
+        return version
+
     def retrieve_dbapi_version(self, dbapi: Any) -> Any:
-        """SQLAlchemy 2.1 hook; the inherited one reports the Python version."""
+        """SQLAlchemy 2.1 hook."""
         return util.parse_version_string(dbapi.__version__)  # type: ignore[attr-defined,unused-ignore]
 
     @classmethod
@@ -503,9 +508,6 @@ class DqliteDialect(SQLiteDialect_pysqlite):
         if creator is not None:
             return creator(*cargs, **cparams)
         return self.loaded_dbapi.connect(*cargs, **cparams)
-
-    def on_connect(self) -> None:  # type: ignore[override]
-        return None  # pysqlite registers regexp/floor UDFs; dqlite has no UDF primitive
 
     # -- isolation and transactions ------------------------------------------------------
 

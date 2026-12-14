@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import Date, DateTime, Time
 from sqlalchemy import types as sqltypes
 from sqlalchemy.dialects.sqlite import base as sqlite_base
-from sqlalchemy.dialects.sqlite.pysqlite import SQLiteDialect_pysqlite
+from sqlalchemy.dialects.sqlite.base import SQLiteDialect
 
 import dqlitedbapi.exceptions as dbapi_exc
 from dqlitedbapi.exceptions import DataError
@@ -556,11 +556,8 @@ def test_result_processor_passes_through_unparseable_string() -> None:
     assert proc("not a time") == "not a time"
 
 
-def test_pysqlite_colspecs_inherits_sqlite_time_colspec() -> None:
-    assert sqltypes.Time in SQLiteDialect_pysqlite.colspecs, (
-        "pysqlite inherits sqltypes.Time: TIME from SQLiteDialect.colspecs"
-    )
-    assert SQLiteDialect_pysqlite.colspecs[sqltypes.Time] is sqlite_base.TIME
+def test_sqlite_dialect_maps_time_to_its_own_time_type() -> None:
+    assert SQLiteDialect.colspecs[sqltypes.Time] is sqlite_base.TIME
 
 
 class TestDateTimeResultProcessor:

@@ -7,6 +7,7 @@ The plugin replaces pytest's default collection (filtering to
 from typing import Any
 
 import pytest
+import sqlalchemy
 from sqlalchemy.testing.plugin import pytestplugin as _sa_pytestplugin
 from sqlalchemy.testing.plugin.pytestplugin import *  # noqa: F401, F403
 
@@ -31,6 +32,11 @@ _SCHEMA_USING_PARAMETRIZE_SKIPS: tuple[str, ...] = (
     "test_check_constraint_mixed[True]",
     "test_check_constraint_parenthesized_expressions[True-",
 )
+# Tests that SQLAlchemy added after the oldest version this dialect supports: fragment
+# -> first version that has the test. Older versions may match nothing.
+_FRAGMENT_SINCE: dict[str, tuple[int, ...]] = {
+    "test_check_constraint_parenthesized_expressions[True-": (2, 0, 52),
+}
 
 
 def pytest_collection_modifyitems(  # type: ignore[no-redef]
@@ -62,7 +68,12 @@ def pytest_collection_modifyitems(  # type: ignore[no-redef]
             if fragment in nodeid:
                 matched[fragment] = True
 
-    stale = [fragment for fragment, hit in matched.items() if not hit]
+    installed = tuple(int(part) for part in sqlalchemy.__version__.split(".")[:3] if part.isdigit())
+    stale = [
+        fragment
+        for fragment, hit in matched.items()
+        if not hit and installed >= _FRAGMENT_SINCE.get(fragment, ())
+    ]
     if stale:
         raise pytest.UsageError(
             f"_SCHEMA_USING_PARAMETRIZE_SKIPS fragment(s) matched no "

@@ -5,6 +5,7 @@
 
 from typing import Any
 
+from sqlalchemy.dialects.sqlite.base import SQLiteDialect
 from sqlalchemy.testing import exclusions
 from sqlalchemy.testing.exclusions import compound
 from sqlalchemy.testing.requirements import SuiteRequirements
@@ -183,8 +184,11 @@ class Requirements(SuiteRequirements):
 
     @property
     def reflect_table_options(self) -> compound:
-        """WITHOUT ROWID / STRICT reflect through the inherited SQLite dialect."""
-        return exclusions.open()
+        """WITHOUT ROWID / STRICT reflect through the inherited SQLite dialect, which
+        has ``get_table_options`` from SQLAlchemy 2.0.53."""
+        if "get_table_options" in vars(SQLiteDialect):
+            return exclusions.open()
+        return exclusions.closed()
 
     @property
     def reflects_pk_names(self) -> compound:

@@ -33,8 +33,7 @@ import dqlitedbapi
 import dqlitedbapi.exceptions as dbapi_exc
 from dqliteclient import parse_address
 from dqlitedbapi import aio as dbapi_aio
-from dqlitedbapi.exceptions import InterfaceError, NotSupportedError
-from dqlitedbapi.exceptions import InterfaceError as DbapiInterfaceError
+from dqlitedbapi.exceptions import NotSupportedError
 from dqlitewire import LEADER_ERROR_CODES, SQLITE_CORRUPT
 from sqlalchemydqlite import DqliteDialect, DqliteDialect_aio, dialect, dialect_aio
 from sqlalchemydqlite.aio import AsyncAdaptedConnection
@@ -157,9 +156,12 @@ def test_two_phase_is_not_supported() -> None:
             call()
 
 
-def _chain(outer: BaseException, inner: BaseException) -> BaseException:
-    outer.__cause__ = inner
-    return outer
+def _translated(client_error: BaseException) -> dbapi_exc.Error:
+    """The dbapi error a client error becomes, chained as the dbapi chains it."""
+    mapped = dbapi_exc.translate(client_error)
+    assert mapped is not None
+    mapped.__cause__ = client_error
+    return mapped
 
 
 def _raised_while_handling(error: BaseException, handled: BaseException) -> BaseException:
@@ -173,38 +175,33 @@ def _raised_from_none_while_handling(error: BaseException, handled: BaseExceptio
     return error
 
 
+_LEADER_CODE = next(iter(LEADER_ERROR_CODES))
+
+
 @pytest.mark.parametrize(
     ("exc", "expected"),
     [
-        (client_exc.DqliteConnectionError("Connection closed by server"), True),
-        (client_exc.ClusterError("Could not find leader"), True),
-        (client_exc.ProtocolError("bad frame"), True),
-        (client_exc.ClusterPolicyError("rejected"), False),
-        (OSError("reset"), True),
-        (
-            _chain(dbapi_exc.OperationalError("wrapped"), client_exc.DqliteConnectionError("x")),
-            True,
-        ),
-        (_chain(RuntimeError("app"), _chain(dbapi_exc.OperationalError("w"), OSError("x"))), True),
-        (dbapi_exc.OperationalError("not leader", code=next(iter(LEADER_ERROR_CODES))), True),
-        (dbapi_exc.AmbiguousCommitError("leadership lost", code=1), True),
-        (dbapi_exc.OperationalError("server is shutting down", code=1), True),
-        (dbapi_exc.OperationalError("Failed to connect: refused"), True),
-        (dbapi_exc.OperationalError("Connection timed out"), True),
-        (dbapi_exc.OperationalError("no such savepoint: sa_savepoint_1"), False),
-        (dbapi_exc.OperationalError("constraint failed", code=19), False),
-        (dbapi_exc.InterfaceError("Connection is closed (id=1)"), True),
-        (
-            dbapi_exc.InterfaceError("Connection invalidated (id=1): the wire session was lost"),
-            True,
-        ),
-        (dbapi_exc.InterfaceError("AsyncConnection is bound to a different event loop"), True),
-        (dbapi_exc.InterfaceError("Connection used after fork"), True),
-        (dbapi_exc.InterfaceError("trace: different event loop seen at hop 3"), False),
+        (_translated(client_exc.DqliteConnectionError("Connection closed by server")), True),
+        (_translated(client_exc.ClusterError("Could not find leader")), True),
+        (_translated(client_exc.ProtocolError("bad frame")), True),
+        (_translated(client_exc.ClusterPolicyError("rejected")), False),
+        (_translated(OSError("reset")), True),
+        (_translated(TimeoutError("Connection to h:1 timed out")), True),
+        (_translated(client_exc.OperationalError("not leader", _LEADER_CODE)), True),
+        (_translated(client_exc.AmbiguousCommitError("leadership lost", _LEADER_CODE)), True),
+        (_translated(client_exc.AmbiguousConnectionError("lost before the reply")), True),
+        (_translated(client_exc.OperationalError("server is shutting down", 1)), True),
+        (_translated(client_exc.OperationalError("malformed", SQLITE_CORRUPT)), True),
+        (_translated(client_exc.OperationalError("no such savepoint: sa_savepoint_1", 1)), False),
+        (_translated(client_exc.OperationalError("UNIQUE constraint failed: t.id", 19)), False),
+        (dbapi_exc.InterfaceError("Connection is closed (id=1)", connection_lost=True), True),
+        (dbapi_exc.AmbiguousCommitError("in doubt"), True),
+        # The text and the code alone decide nothing.
+        (dbapi_exc.OperationalError("query timed out waiting for my_timed_out_table"), False),
+        (dbapi_exc.InterfaceError("Connection is closed (id=1)"), False),
+        (dbapi_exc.OperationalError("not leader", code=_LEADER_CODE), False),
         (dbapi_exc.ProgrammingError("bad params"), False),
-        (dbapi_exc.DatabaseError("corrupt", code=SQLITE_CORRUPT), True),
-        (dbapi_exc.IntegrityError("dup", code=SQLITE_CORRUPT), False),
-        (BaseExceptionGroup("g", [ValueError("x"), client_exc.DqliteConnectionError("y")]), True),
+        # Neither does what the caller was handling when the error was raised.
         (
             _raised_from_none_while_handling(
                 dbapi_exc.IntegrityError("dup", code=19), client_exc.DqliteConnectionError("x")
@@ -219,18 +216,44 @@ def _raised_from_none_while_handling(error: BaseException, handled: BaseExceptio
         ),
         # The async shape: the stray context sits on the client error, one level down.
         (
-            _chain(
-                dbapi_exc.IntegrityError("dup", code=19),
+            _translated(
                 _raised_while_handling(
                     client_exc.OperationalError("dup", 19), client_exc.DqliteConnectionError("x")
-                ),
+                )
             ),
             False,
         ),
+        # SQLAlchemy only asks about dbapi errors.
+        (client_exc.DqliteConnectionError("never handed over untranslated"), False),
+        (ValueError("x"), False),
     ],
 )
 def test_is_disconnect_classification(exc: BaseException, expected: bool) -> None:
     assert DqliteDialect().is_disconnect(exc, None, None) is expected
+
+
+def test_is_disconnect_on_errors_the_dbapi_really_raises() -> None:
+    dialect = DqliteDialect()
+    connection = dqlitedbapi.connect("127.0.0.1:1", timeout=2.0)
+    with pytest.raises(dbapi_exc.OperationalError, match="Failed to connect") as failed:
+        connection.connect()
+    assert dialect.is_disconnect(failed.value, None, None) is True
+    cursor = connection.cursor()
+    connection.close()
+    with pytest.raises(dbapi_exc.InterfaceError, match="Connection is closed") as closed:
+        connection.commit()
+    assert dialect.is_disconnect(closed.value, None, None) is True
+    with pytest.raises(dbapi_exc.InterfaceError, match="is closed") as cursor_closed:
+        cursor.execute("SELECT 1")
+    assert dialect.is_disconnect(cursor_closed.value, None, None) is True
+
+    open_connection = dqlitedbapi.connect("127.0.0.1:1")
+    open_cursor = open_connection.cursor()
+    open_cursor.close()
+    with pytest.raises(dbapi_exc.InterfaceError, match="Cursor is closed") as own_close:
+        open_cursor.execute("SELECT 1")
+    assert dialect.is_disconnect(own_close.value, None, None) is False
+    open_connection.close()
 
 
 def test_is_disconnect_trusts_the_connection_state() -> None:
@@ -1044,99 +1067,6 @@ class TestDetectAutocommitSetting:
 
         dialect = DqliteDialect()
         assert dialect.detect_autocommit_setting(_StdlibParityProbe()) is False  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize(
-    "message",
-    [
-        "Connection is closed (id=140234123)",
-        "Cursor is closed (id=140234123)",
-        "cursor is closed (id=140234123)",
-    ],
-)
-def test_is_disconnect_matches_closed_handle_with_id_suffix(message: str) -> None:
-    err = DbapiInterfaceError(message)
-    assert DqliteDialect().is_disconnect(err, None, None) is True, (
-        f"is_disconnect classifier must still match the closed-handle "
-        f"phrase even when enriched with (id=...) suffix: {message!r}"
-    )
-
-
-def _make_dialect() -> DqliteDialect:
-    return DqliteDialect()
-
-
-def test_used_after_fork_interfaceerror_recognised_as_disconnect() -> None:
-    dialect = _make_dialect()
-    e = InterfaceError(
-        "Connection used after fork; reconstruct from configuration "
-        "in the target process. (created in pid 1234, current pid 5678)"
-    )
-    assert dialect.is_disconnect(e, None, None) is True
-
-
-def test_async_used_after_fork_interfaceerror_recognised_as_disconnect() -> None:
-    dialect = _make_dialect()
-    e = InterfaceError(
-        "AsyncConnection used after fork; reconstruct from "
-        "configuration in the target process. (created in pid 1234, "
-        "current pid 5678)"
-    )
-    assert dialect.is_disconnect(e, None, None) is True
-
-
-def test_unrelated_fork_word_not_classified_as_disconnect() -> None:
-    """An InterfaceError with an unrelated "fork" must not trip."""
-    dialect = _make_dialect()
-    e = InterfaceError("forked workflow not supported by this trigger")
-    assert dialect.is_disconnect(e, None, None) is False
-
-
-# Verbatim copy of DqliteConnection.transaction()'s wording; a client
-# wording change must update this string and re-verify classification.
-_UNTRACKED_SAVEPOINT_MESSAGE = (
-    "Cannot start transaction: a SAVEPOINT outside an explicit "
-    "BEGIN is currently open on this connection (the SQLite "
-    "engine has auto-begun a transaction). Issue COMMIT / "
-    "ROLLBACK or RELEASE the outer SAVEPOINT before entering "
-    "transaction()."
-)
-
-
-def test_untracked_savepoint_interfaceerror_not_classified_as_disconnect() -> None:
-    dialect = DqliteDialect()
-    exc = InterfaceError(_UNTRACKED_SAVEPOINT_MESSAGE)
-
-    assert dialect.is_disconnect(exc, None, None) is False, (
-        "untracked-SAVEPOINT InterfaceError reports a programmer "
-        "mistake on a healthy connection — must NOT trigger pool "
-        "invalidation. A regression here would mask the diagnostic "
-        "with slot churn."
-    )
-
-
-def test_savepoint_substring_alone_does_not_classify_as_disconnect() -> None:
-    """A bare InterfaceError mentioning "savepoint" must stay non-disconnect."""
-    dialect = DqliteDialect()
-    exc = InterfaceError("savepoint name parse error: bad identifier")
-
-    assert dialect.is_disconnect(exc, None, None) is False
-
-
-def test_connection_closed_interfaceerror_remains_classified_as_disconnect() -> None:
-    """Positive control: "Connection is closed" must still classify."""
-    dialect = DqliteDialect()
-    exc = InterfaceError("Connection is closed")
-
-    assert dialect.is_disconnect(exc, None, None) is True
-
-
-def test_cursor_closed_interfaceerror_remains_classified_as_disconnect() -> None:
-    """Positive control: "Cursor is closed" must still classify."""
-    dialect = DqliteDialect()
-    exc = InterfaceError("Cursor is closed")
-
-    assert dialect.is_disconnect(exc, None, None) is True
 
 
 def test_do_close_calls_dbapi_close_with_no_kwargs() -> None:

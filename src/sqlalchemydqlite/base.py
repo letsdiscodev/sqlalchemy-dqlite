@@ -5,8 +5,7 @@ import datetime
 import inspect
 import logging
 import math
-from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, ClassVar, Final, Protocol
 
 from sqlalchemy import event, pool, util
@@ -25,7 +24,7 @@ import dqlitedbapi.exceptions as dbapi_exc
 from dqliteclient import CLOSE_TIMEOUT_FLOOR, parse_address
 from dqlitedbapi import SESSION_MODES
 from dqlitedbapi.types import format_utc_offset
-from dqlitewire import BARE_DATABASE_ERROR_CODES, LEADER_ERROR_CODES, sanitize_for_log
+from dqlitewire import sanitize_for_log
 
 __all__ = [
     "DqliteCompiler",
@@ -42,30 +41,6 @@ AUTOCOMMIT_REJECTED: Final[str] = (
 )
 TWOPHASE_REJECTED: Final[str] = "dqlite does not support two-phase commit."
 
-# Server text the C server emits under SQLITE_ERROR when raft, not SQLite, failed.
-_RAFT_DISCONNECT_MARKERS: Final[tuple[str, ...]] = (
-    "server is shutting down",
-    "operation canceled",
-    "no connection to remote server",
-)
-# dbapi InterfaceError wordings that mean the slot is unusable (closed, lost, or
-# reached from the wrong loop or process).
-_INTERFACE_DISCONNECT_MARKERS: Final[tuple[str, ...]] = (
-    "connection is closed",
-    "cursor is closed",
-    "connection invalidated (id=",
-    "used after fork",
-    "is bound to a",
-)
-# dbapi OperationalError wordings for transport failures raised without a cause chain.
-_OPERATIONAL_DISCONNECT_MARKERS: Final[tuple[str, ...]] = (
-    "connection closed",
-    "not connected",
-    "timed out",
-    "failed to connect",
-    "wire decode failed",
-    "event loop",
-)
 _MAX_INT32: Final[int] = 2**31 - 1
 
 
@@ -140,23 +115,6 @@ def validate_connect_args(kwargs: dict[str, Any]) -> None:
     for key, value in kwargs.items():
         if key in CONNECT_PARAMS and not CONNECT_PARAMS[key][1](value):
             raise ArgumentError(f"connect_args value for {key!r} = {value!r} is out of range")
-
-
-def _walk_causes(exc: BaseException, limit: int = 64) -> Iterator[BaseException]:
-    """``exc``, its ``__cause__`` chain and group members. ``__context__`` is left out:
-    it is whatever the caller was handling at the time, not what caused the error."""
-    seen: set[int] = set()
-    queue: deque[BaseException] = deque([exc])
-    while queue and len(seen) < limit:
-        current = queue.popleft()
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        yield current
-        if current.__cause__ is not None:
-            queue.append(current.__cause__)
-        if isinstance(current, BaseExceptionGroup):
-            queue.extend(current.exceptions)
 
 
 # -- temporal types --------------------------------------------------------------------
@@ -564,41 +522,15 @@ class DqliteDialect(SQLiteDialect):
     # -- liveness --------------------------------------------------------------------
 
     def is_disconnect(self, e: Any, connection: Any, cursor: Any) -> bool:
-        """Type-driven: the dbapi wraps every client failure with the original as its
-        cause, so the chain, not the message, says whether the wire session is gone."""
+        """The dbapi decides: it marks each error it raises with whether the connection
+        is lost. The connection's own state covers an error raised by anything else."""
         if isinstance(connection, PoolProxiedConnection):  # None once it was invalidated
             connection = connection.dbapi_connection
         if connection is not None:
             driver_connection: DriverConnection = connection
             if driver_connection.invalidated or driver_connection.closed:
                 return True
-        for cause in _walk_causes(e):
-            if isinstance(cause, client_exc.ClusterPolicyError):
-                return False
-            if isinstance(
-                cause,
-                client_exc.DqliteConnectionError
-                | client_exc.ClusterError
-                | client_exc.ProtocolError
-                | OSError,
-            ):
-                return True
-            code = getattr(cause, "code", None)
-            if isinstance(cause, dbapi_exc.OperationalError | client_exc.OperationalError):
-                if code in LEADER_ERROR_CODES or isinstance(cause, dbapi_exc.AmbiguousCommitError):
-                    return True
-                text = (getattr(cause, "raw_message", None) or str(cause)).lower()
-                if code == 1 and any(marker in text for marker in _RAFT_DISCONNECT_MARKERS):
-                    return True
-                if code is None and any(m in text for m in _OPERATIONAL_DISCONNECT_MARKERS):
-                    return True
-            elif isinstance(cause, dbapi_exc.InterfaceError):
-                text = (getattr(cause, "raw_message", None) or str(cause)).lower()
-                if any(marker in text for marker in _INTERFACE_DISCONNECT_MARKERS):
-                    return True
-            elif type(cause) is dbapi_exc.DatabaseError and code in BARE_DATABASE_ERROR_CODES:
-                return True
-        return False
+        return isinstance(e, dbapi_exc.Error) and e.connection_lost
 
     def do_close(self, dbapi_connection: DriverConnection) -> None:  # type: ignore[override]
         try:

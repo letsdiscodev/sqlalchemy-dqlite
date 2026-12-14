@@ -117,6 +117,18 @@ def test_connect_validates_connect_args(monkeypatch: pytest.MonkeyPatch) -> None
     assert d.connect(address="h:1", creator_fn=lambda **kw: created) is created
 
 
+def test_async_dialect_does_not_offer_sync_only_parameters() -> None:
+    with pytest.raises(ArgumentError, match="Allowed") as url_error:
+        DqliteDialect_aio().create_connect_args(make_url("dqlite+aio://h:1/db?nope=1"))
+    assert "check_same_thread" not in str(url_error.value)
+    with pytest.raises(ArgumentError, match="Allowed") as kwarg_error:
+        DqliteDialect_aio().connect(address="h:1", nope=1)
+    assert "check_same_thread" not in str(kwarg_error.value)
+    with pytest.raises(ArgumentError, match="Allowed") as sync_error:
+        DqliteDialect().create_connect_args(make_url("dqlite://h:1/db?nope=1"))
+    assert "check_same_thread" in str(sync_error.value)
+
+
 def test_isolation_is_serializable_only() -> None:
     d = DqliteDialect()
     conn = MagicMock()

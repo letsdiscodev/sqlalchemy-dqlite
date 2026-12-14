@@ -593,3 +593,43 @@ async def test_connect_cleanup_arm_terminates_after_successful_construction() ->
         await greenlet_spawn(dialect.connect, async_creator_fn=creator)
 
     assert raw.terminate_called is True
+
+
+@pytest.mark.parametrize(
+    ("owner", "names"),
+    [
+        (
+            "AsyncAdapt_dbapi_connection",
+            ("_cursor_cls", "_connection", "_execute_mutex", "_handle_exception"),
+        ),
+        (
+            "AsyncAdapt_dbapi_cursor",
+            (
+                "_awaitable_cursor_close",
+                "_aenter_cursor",
+                "_executemany_async",
+                "_adapt_connection",
+                "_cursor",
+                "_rows",
+            ),
+        ),
+        (
+            "AsyncAdapt_terminate",
+            (
+                "terminate",
+                "_terminate_handled_exceptions",
+                "_terminate_graceful_close",
+                "_terminate_force_close",
+            ),
+        ),
+    ],
+)
+def test_sqlalchemy_private_names_the_adapter_builds_on(owner: str, names: tuple[str, ...]) -> None:
+    """These are private to SQLAlchemy. If one goes away, this names it."""
+    import sqlalchemy
+    import sqlalchemy.connectors.asyncio as sa_asyncio
+
+    cls = getattr(sa_asyncio, owner, None)
+    assert cls is not None, f"sqlalchemy.connectors.asyncio.{owner} ({sqlalchemy.__version__})"
+    for name in names:
+        assert hasattr(cls, name), f"{owner}.{name} is gone in SQLAlchemy {sqlalchemy.__version__}"

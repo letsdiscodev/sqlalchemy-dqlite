@@ -22,7 +22,7 @@ database driver without SQLAlchemy, use
 pip install sqlalchemy-dqlite
 ```
 
-Requires Python 3.13+ and SQLAlchemy 2.0+.
+Requires Python 3.13+ and SQLAlchemy 2.0.44 or later, up to the 2.1 series.
 
 ## Usage
 

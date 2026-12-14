@@ -97,7 +97,9 @@ CONNECT_ARGS_ALLOWED: Final[frozenset[str]] = frozenset(
 )
 
 
-def validate_connect_args(kwargs: dict[str, Any]) -> None:
+def validate_connect_args(
+    kwargs: dict[str, Any], allowed: frozenset[str] = CONNECT_ARGS_ALLOWED
+) -> None:
     """Reject unknown or out-of-range ``connect_args`` with :class:`ArgumentError`."""
     if "isolation_level" in kwargs:
         level = kwargs["isolation_level"]
@@ -110,7 +112,7 @@ def validate_connect_args(kwargs: dict[str, Any]) -> None:
     unknown = sorted(set(kwargs) - CONNECT_ARGS_ALLOWED)
     if unknown:
         raise ArgumentError(
-            f"Unknown dqlite connect kwarg(s) {unknown!r}. Allowed: {sorted(CONNECT_ARGS_ALLOWED)}"
+            f"Unknown dqlite connect kwarg(s) {unknown!r}. Allowed: {sorted(allowed)}"
         )
     for key, value in kwargs.items():
         if key in CONNECT_PARAMS and not CONNECT_PARAMS[key][1](value):
@@ -410,7 +412,8 @@ class DqliteDialect(SQLiteDialect):
             text = raw[-1] if isinstance(raw, tuple) else raw
             if key not in CONNECT_PARAMS:
                 raise ArgumentError(
-                    f"Unknown dqlite URL query parameter {key!r}. Allowed: {sorted(CONNECT_PARAMS)}"
+                    f"Unknown dqlite URL query parameter {key!r}. "
+                    f"Allowed: {sorted(set(CONNECT_PARAMS) - self._sync_only_params)}"
                 )
             self._reject_sync_only((key,))
             if "#" in text:
@@ -462,7 +465,7 @@ class DqliteDialect(SQLiteDialect):
     def connect(self, *cargs: Any, **cparams: Any) -> Any:
         creator = self._pop_creator(cparams)
         self._reject_sync_only(cparams)
-        validate_connect_args(cparams)
+        validate_connect_args(cparams, CONNECT_ARGS_ALLOWED - self._sync_only_params)
         if creator is not None:
             return creator(*cargs, **cparams)
         return self.loaded_dbapi.connect(*cargs, **cparams)

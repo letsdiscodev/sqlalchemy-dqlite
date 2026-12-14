@@ -38,8 +38,9 @@ dependencies = [
     # The ``asyncio`` extra pulls in greenlet, which the ``dqlite+aio`` dialect
     # needs; SQLAlchemy 2.1 stopped installing it by default and 2.0 never did
     # on some platforms (macOS arm64). 2.0.44 is the first release with the
-    # asyncio adapter classes the dialect builds on.
-    "sqlalchemy[asyncio]>=2.0.44,<3.0",
+    # asyncio adapter classes the dialect builds on. Those classes are private
+    # to SQLAlchemy, so the range ends at the last series the tests run on.
+    "sqlalchemy[asyncio]>=2.0.44,<2.2",
 ]
 
 [tool.uv.sources]

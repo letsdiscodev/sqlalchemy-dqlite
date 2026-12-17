@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sqlalchemy-dqlite"
-version = "0.8.0"
+version = "0.9.0"
 description = "SQLAlchemy 2.0 dialect for dqlite distributed SQLite"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -26,15 +26,15 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "dqlite-dbapi>=0.8.0,<0.9.0",
+    "dqlite-dbapi>=0.9.0,<0.10.0",
     # The SA dialect imports dqliteclient and dqlitewire directly
     # (base.py / aio.py catch client exception classes on the close
     # paths, and use address parsing and log sanitising helpers). Pin
     # both transitively so a future major-version bump in either
     # package surfaces at install time, not at module-import time
     # in user code.
-    "dqlite-client>=0.8.0,<0.9.0",
-    "dqlite-wire>=0.8.0,<0.9.0",
+    "dqlite-client>=0.9.0,<0.10.0",
+    "dqlite-wire>=0.9.0,<0.10.0",
     # The ``asyncio`` extra pulls in greenlet, which the ``dqlite+aio`` dialect
     # needs; SQLAlchemy 2.1 stopped installing it by default and 2.0 never did
     # on some platforms (macOS arm64). 2.0.44 is the first release with the
